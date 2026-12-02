@@ -1072,10 +1072,6 @@ const txidConta = id => ('APT' + String(id).slice(0, 13).replace(/-/g, '')).toUp
 
 function viewAssinatura() {
   const p = S.perfil; const cfg = p.config || {}; const conta = p.conta;
-  const meses = S.mesesPix || 1;
-  const valor = r2(Number(cfg.preco_mensal || 0) * meses);
-  const pronto = cfg.chave_pix && cfg.nome_recebedor && Number(cfg.preco_mensal) > 0;
-  const codigo = pronto ? pixCopiaECola({ chave: cfg.chave_pix, nome: cfg.nome_recebedor, cidade: cfg.cidade, valor, txid: txidConta(conta.id) }) : '';
   const d = C.diffDias(hoje(), conta.assinatura_ate);
   return `
   <h1 class="tit">Assinatura</h1>
@@ -1085,7 +1081,17 @@ function viewAssinatura() {
       <div><span>Preço</span>${moeda(Number(cfg.preco_mensal || 0))} por mês</div>
     </div>
   </section>
-  <section class="painel">
+  ${cfg.pix_inter ? painelPixInter(cfg) : painelPixManual(cfg, conta)}
+  <section class="painel" id="painel-pag"><h2>Pagamentos</h2><p class="dica">Carregando…</p></section>`;
+}
+
+// Pix para a chave do administrador, com "Já paguei" e a conferência no extrato (sem a cobrança pelo Banco Inter).
+function painelPixManual(cfg, conta) {
+  const meses = S.mesesPix || 1;
+  const valor = r2(Number(cfg.preco_mensal || 0) * meses);
+  const pronto = cfg.chave_pix && cfg.nome_recebedor && Number(cfg.preco_mensal) > 0;
+  const codigo = pronto ? pixCopiaECola({ chave: cfg.chave_pix, nome: cfg.nome_recebedor, cidade: cfg.cidade, valor, txid: txidConta(conta.id) }) : '';
+  return `<section class="painel">
     <h2>Pagar com Pix</h2>
     ${!pronto ? `<p class="dica">O recebimento por Pix ainda não foi configurado pelo administrador.${cfg.contato ? ' Contato: ' + esc(cfg.contato) : ''}</p>` : `
     <div class="seg largo">${[1, 3, 6, 12].map(m => `<button class="${m === meses ? 'on' : ''}" data-a="meses-pix" data-m="${m}">${m} ${m === 1 ? 'mês' : 'meses'}</button>`).join('')}</div>
@@ -1095,19 +1101,100 @@ function viewAssinatura() {
     <div class="acoes"><button class="btn sec" data-a="copiar-pix">Copiar código</button>
       ${demo() ? '' : `<button class="btn pri" data-a="ja-paguei">Já paguei</button>`}</div>
     <p class="dica">Depois de pagar, toque em "Já paguei". A liberação é feita assim que o pagamento for conferido${cfg.contato ? ` (dúvidas: ${esc(cfg.contato)})` : ''}. Os meses pagos somam a partir do vencimento atual.</p>`}
-  </section>
-  <section class="painel" id="painel-pag"><h2>Pagamentos</h2><p class="dica">Carregando…</p></section>`;
+  </section>`;
+}
+
+// Cobrança pelo Banco Inter (função "pix" do Supabase): o QR Code sai na hora, com o valor decidido no servidor, e a
+// tela pergunta a cada 3 segundos se o pagamento caiu. Com o Pix Automático, o mesmo QR paga o mês e autoriza os seguintes.
+function painelPixInter(cfg) {
+  const auto = Boolean(S.pixAuto);
+  const meses = auto ? 1 : S.mesesPix || 1;
+  const valor = r2(Number(cfg.preco_mensal || 0) * meses);
+  const pago = S.pixPago; S.pixPago = null;
+  return `<section class="painel" id="painel-pix">
+    <h2>Pagar com Pix</h2>
+    ${pago ? `<p class="aviso pix-ok"><b>Pagamento de ${moeda(pago.valor)} confirmado.</b> Assinatura em dia até ${dataBR(S.perfil.conta.assinatura_ate)}.</p>` : ''}
+    <div id="pix-auto-ativo"></div>
+    ${auto ? '' : `<div class="seg largo">${[1, 3, 6, 12].map(m => `<button class="${m === meses ? 'on' : ''}" data-a="meses-pix" data-m="${m}">${m} ${m === 1 ? 'mês' : 'meses'}</button>`).join('')}</div>`}
+    <p class="valor-pix">${moeda(valor)}${auto ? ' <small>por mês</small>' : ''}</p>
+    <label class="marcar" id="pix-auto-op"${S.pixAutoDisponivel ? '' : ' hidden'}><input type="checkbox" data-in="pix-auto" ${auto ? 'checked' : ''}> Pix Automático: pagar este mês agora e autorizar os próximos no app do banco</label>
+    ${auto ? `<div class="form pix-campos">
+      <div class="col2">
+        <label>CPF ou CNPJ de quem paga<input id="pix-doc" inputmode="numeric" autocomplete="off" maxlength="18"></label>
+        <label>Nome de quem paga<input id="pix-nome" value="${esc(S.perfil.membro?.nome || '')}" maxlength="200" autocomplete="name"></label>
+      </div>
+      <p class="dica">O Banco Central exige o CPF ou CNPJ para a autorização. Ele vai direto para o Banco Inter e não fica guardado no CredFlux.</p>
+    </div>` : ''}
+    <div class="acoes"><button class="btn pri" data-a="pix-gerar">Gerar Pix</button></div>
+    <div id="pix-saida"></div>
+    <p class="dica">${auto
+    ? 'Depois deste mês, o valor é debitado sozinho no dia em que a assinatura venceria. Dá para cancelar aqui ou no app do banco.'
+    : 'Pague pelo QR Code ou pelo copia e cola. A confirmação chega sozinha em alguns segundos, sem precisar avisar. Os meses pagos somam a partir do vencimento atual.'}${demo() ? ' Na demonstração, nenhum Pix é cobrado: o pagamento é simulado.' : ''}${cfg.contato ? ` Dúvidas: ${esc(cfg.contato)}.` : ''}</p>
+  </section>`;
+}
+
+async function desenharQr(el, codigo) {
+  if (!el) return;
+  try {
+    if (!window.qrcode) await carregarScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js');
+    const qr = window.qrcode(0, 'M'); qr.addData(codigo); qr.make();
+    el.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+  } catch { el.innerHTML = '<p class="dica">Não foi possível desenhar o QR Code; use o código abaixo.</p>'; }
+}
+
+function pararPix() { clearTimeout(S.pixTimer); S.pixTimer = null; S.pixAtual = null; }
+
+function mostrarPix(cob) {
+  const saida = $('#pix-saida'); if (!saida) return;
+  const ate = new Date(Date.now() + cob.expiracao * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  saida.innerHTML = `
+    <div class="qr" id="pix-qr"></div>
+    <label>Pix copia e cola<textarea readonly rows="3" id="pix-codigo">${esc(cob.copiaECola)}</textarea></label>
+    <div class="acoes"><button class="btn sec" data-a="copiar-pix">Copiar código</button></div>
+    <p class="nota" id="pix-situacao"><span>Aguardando o pagamento de <b>${moeda(cob.valor)}</b>${cob.teste ? ' (valor de teste)' : ''}. O código vale até ${ate}.${cob.automatico
+      ? ` No app do banco, confirme o pagamento e a autorização dos próximos meses: o primeiro débito automático será em ${dataBR(cob.proximo)}.` : ''}</span></p>`;
+  desenharQr($('#pix-qr'), cob.copiaECola);
+  S.pixAtual = cob;
+  const t0 = Date.now();
+  const situacao = html => { const el = $('#pix-situacao'); if (el) el.innerHTML = html; };
+  const espera = async () => {
+    if (S.pixAtual !== cob) return;   // outra cobrança, ou a pessoa saiu da tela
+    if (Date.now() - t0 > cob.expiracao * 1000) { S.pixAtual = null; situacao(`${icone('alerta')}<span>Este código expirou. Toque em <b>Gerar Pix</b> para pagar.</span>`); return; }
+    try {
+      const s = await S.store.pix('status', { txid: cob.txid });
+      if (S.pixAtual !== cob) return;
+      if (s?.pago) { S.pixAtual = null; await pixConfirmado(cob); return; }
+    } catch { /* a rede oscilou: tenta de novo */ }
+    S.pixTimer = setTimeout(espera, 3000);
+  };
+  S.pixTimer = setTimeout(espera, 3000);
+}
+
+async function pixConfirmado(cob) {
+  try { S.perfil = await S.store.perfil(S.user); } catch { /* a validade nova aparece ao abrir de novo */ }
+  toast(cob.automatico ? 'Pagamento confirmado e Pix Automático autorizado' : 'Pagamento confirmado', 'ok');
+  S.pixPago = { valor: cob.valor }; S.pixAuto = false;
+  if (S.view === 'assinatura') irPara('assinatura');
+}
+
+// Pix Automático: aparece a opção (se estiver ligado no servidor) ou a autorização ativa, com o próximo débito.
+async function carregarPixAuto() {
+  let e;
+  try { e = await S.store.pix('estado'); } catch { return; }   // sem resposta: a tela segue com o Pix avulso
+  const el = $('#pix-auto-ativo'); if (!el) return;
+  const r = e?.recorrencia;
+  S.pixAutoDisponivel = Boolean(e?.pix_auto) && !r;
+  $('#pix-auto-op')?.toggleAttribute('hidden', !S.pixAutoDisponivel);
+  el.innerHTML = r ? `<div class="aviso pix-ativo">
+      <p><b>Pix Automático ativo:</b> ${moeda(Number(r.valor))} por mês. Próximo débito em ${dataBR(r.proximo)}.</p>
+      ${r.atraso ? '<p>O débito deste mês não passou. O banco tenta de novo nos próximos dias: deixe saldo na conta.</p>' : ''}
+      <button class="btn peq sec" data-a="pix-cancelar-auto">Cancelar Pix Automático</button></div>` : '';
 }
 
 async function posAssinatura() {
   const cod = $('#pix-codigo')?.value;
-  if (cod && $('#qr')) {
-    try {
-      if (!window.qrcode) await carregarScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js');
-      const qr = window.qrcode(0, 'M'); qr.addData(cod); qr.make();
-      $('#qr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
-    } catch { $('#qr').innerHTML = '<p class="dica">Não foi possível desenhar o QR Code; use o código abaixo.</p>'; }
-  }
+  if (cod && $('#qr')) desenharQr($('#qr'), cod);
+  if (S.perfil.config?.pix_inter && $('#painel-pix')) carregarPixAuto();
   const el = $('#painel-pag'); if (!el) return;
   const ps = await S.store.pagamentos();
   const ROT = { informado: 'aguardando conferência', confirmado: 'confirmado', recusado: 'não localizado' };
@@ -1143,7 +1230,11 @@ function viewAdmin() {
         <label>Cidade<input name="cidade" maxlength="15" value="${esc(cfg.cidade)}"></label>
       </div>
       <label>Contato para os assinantes<input name="contato" value="${esc(cfg.contato)}" placeholder="WhatsApp ou e-mail"></label>
-      <button class="btn pri">Gravar</button>
+      ${'pix_inter' in cfg
+    ? `<label class="marcar"><input type="checkbox" name="pix_inter" ${cfg.pix_inter ? 'checked' : ''}> Cobrar pelo Banco Inter: QR Code gerado na hora e pagamento conferido sozinho</label>
+      <p class="dica">Ligue depois de publicar a função "pix" e preencher os segredos dela no Supabase (LEIAME, seção 7). Desligado, vale o Pix para a chave acima, com "Já paguei" e a conferência no extrato.</p>`
+    : '<p class="dica">Para cobrar pelo Banco Inter, com o pagamento conferido sozinho, rode o supabase/atualizacao_03.sql (LEIAME, seção 7).</p>'}
+      <div class="acoes"><button class="btn pri">Gravar</button>${'pix_inter' in cfg ? '<button type="button" class="btn sec" data-a="pix-testar">Testar acesso ao Inter</button>' : ''}</div>
     </form>
   </section>`;
 }
@@ -1196,6 +1287,7 @@ const VIEWS = { inicio: viewInicio, agenda: viewAgenda, clientes: viewClientes, 
 const POS = { mais: () => Promise.all([carregarPessoas(), carregarAvisos()]), assinatura: posAssinatura, admin: posAdmin };
 
 function irPara(v) {
+  pararPix();   // a tela do Pix deixa de perguntar se pagou (a conferência de 5 em 5 minutos confirma depois)
   S.view = v; history.replaceState(null, '', '#' + v);
   render();
   const pos = POS[v]; if (pos && S.perfil?.membro) pos().catch(e => toast(e.message, 'erro'));
@@ -1639,6 +1731,40 @@ const ACOES = {
     await tentar(() => S.store.informarPagamento(S.mesesPix || 1), 'Pagamento informado. Aguarde a conferência.');
     posAssinatura();
   },
+  // Pix do Banco Inter: o valor sai do servidor (preço × meses); a tela manda só os meses ou, no Pix Automático,
+  // o CPF ou CNPJ e o nome de quem paga (que seguem para o Inter e não ficam guardados)
+  'pix-gerar': async (d, el) => {
+    pararPix();
+    const auto = Boolean(S.pixAuto);
+    const doc = $('#pix-doc'); const documento = (doc?.value || '').replace(/\D+/g, ''); const nome = ($('#pix-nome')?.value || '').trim();
+    if (auto && documento.length !== 11 && documento.length !== 14) { toast('Informe o CPF ou CNPJ de quem vai pagar.', 'erro'); doc?.focus(); return; }
+    if (auto && !nome) { toast('Informe o nome de quem vai pagar.', 'erro'); $('#pix-nome')?.focus(); return; }
+    const saida = $('#pix-saida'); if (!saida) return;
+    saida.innerHTML = '<p class="dica">Gerando o Pix…</p>'; el.disabled = true;
+    let cob;
+    try { cob = await S.store.pix('criar', auto ? { automatico: true, documento, nome } : { meses: S.mesesPix || 1 }); }
+    catch (e) { saida.innerHTML = `<p class="nota">${icone('alerta')}<span>Não foi possível gerar o Pix: ${esc(e.message)}</span></p>`; return; }
+    finally { el.disabled = false; if (doc) doc.value = ''; }   // o CPF ou CNPJ não fica na tela
+    mostrarPix(cob);
+  },
+  'pix-cancelar-auto': async () => {
+    if (!confirm('Cancelar o Pix Automático? Os próximos meses não serão debitados; a assinatura continua até a data já paga.')) return;
+    const r = await tentar(() => S.store.pix('cancelar_auto'), 'Pix Automático cancelado').catch(() => null);
+    if (r?.mantida) toast(`O débito de ${dataBR(r.mantida)} já estava agendado no banco e ainda vai acontecer.`);
+    if (r) { S.pixAutoDisponivel = true; irPara('assinatura'); }
+  },
+  'pix-testar': async (d, el) => {
+    el.disabled = true;
+    try {
+      const r = await S.store.pix('testar_token');
+      abrir(`<div class="dlg-cab"><h2>Acesso ao Banco Inter</h2><button class="x" data-a="fechar" aria-label="Fechar">×</button></div>
+        <p class="dica">Endereço: ${esc(r.base)}</p>
+        <div class="lista">${(r.resultados || []).map(t => `<div class="item"><span class="item-pr"><span class="item-tit">${esc(t.split(': ')[0])}</span></span>
+          <span class="item-val">${pill(/ACEITO$/.test(t) ? 'verde' : /desligado/.test(t) ? '' : 'vermelha', esc(t.split(': ').slice(1).join(': ')))}</span></div>`).join('')}</div>
+        <p class="dica">Pede um token novo com o certificado, a chave, o client_id e o client_secret da função "pix". Nenhuma cobrança é criada e o token não aparece aqui.</p>`);
+    } catch (e) { toast(e.message, 'erro'); }
+    finally { el.disabled = false; }
+  },
   'pag-ok': async d => { await tentar(() => S.store.confirmarPagamento(d.id, true), 'Pagamento confirmado'); posAdmin(); },
   'pag-nao': async d => {
     if (!confirm('Marcar como não localizado? O investidor poderá informar de novo.')) return;
@@ -1742,7 +1868,11 @@ function abrirAjuda() {
     <h3>Documentos e acordo</h3>
     <p>Na ficha do cliente ficam contratos, recibos e fotos (PDF ou imagem). Em cada crédito, <b>Acordo em PDF</b> gera o acordo com as parcelas e os termos definidos em Configurações › Dados do acordo.</p>
     <h3>Assinatura</h3>
-    <p>Em Configurações › Assinatura e pagamento, pague por Pix e toque em <b>Já paguei</b>. Com a assinatura vencida, a conta fica só para leitura até o pagamento ser conferido.</p>
+    ${S.perfil?.config?.pix_inter
+    ? `<p>Em Configurações › Assinatura e pagamento, escolha os meses e toque em <b>Gerar Pix</b>. Pague pelo QR Code ou pelo copia e cola no app do seu banco: a confirmação chega sozinha em alguns segundos e os meses somam à assinatura, a partir do vencimento atual. Pode fechar a tela depois de pagar: o pagamento é conferido de novo a cada 5 minutos.</p>
+    <p>Com o <b>Pix Automático</b>, o mesmo QR Code paga o primeiro mês e autoriza os débitos seguintes, que acontecem sozinhos todo mês. Para isso, o Banco Central pede o CPF ou CNPJ de quem paga, que vai direto para o banco e não fica guardado no CredFlux. Dá para cancelar na mesma tela ou no app do banco.</p>
+    <p>Com a assinatura vencida, a conta fica só para leitura até o pagamento.</p>`
+    : '<p>Em Configurações › Assinatura e pagamento, pague por Pix e toque em <b>Já paguei</b>. Com a assinatura vencida, a conta fica só para leitura até o pagamento ser conferido.</p>'}
     ${contato ? `<h3>Contato</h3><p>${esc(contato)}</p>` : ''}
   </div>`);
 }
@@ -1967,6 +2097,7 @@ const FORMS = {
   async config(fd) {
     const cfg = Object.fromEntries([...fd].map(([k, v]) => [k, String(v).trim()]));
     cfg.preco_mensal = C.parseNum(cfg.preco_mensal); cfg.dias_teste = parseInt(cfg.dias_teste, 10) || 0;
+    if ('pix_inter' in (S.perfil.config || {})) cfg.pix_inter = fd.has('pix_inter'); else delete cfg.pix_inter;
     if (!(cfg.preco_mensal > 0)) return toast('Preço inválido.', 'erro');
     await tentar(() => S.store.salvarConfig(cfg), 'Configuração gravada');
     S.perfil.config = { ...S.perfil.config, ...cfg };
@@ -2003,6 +2134,7 @@ document.addEventListener('change', async e => {
   }
   if (e.target.closest('form[data-f="receber"]')) return previaRecebimento(e.target);
   if (e.target.dataset.in === 'resumo-abrir') { gravarPrefsAviso({ abrir: e.target.checked }); return; }
+  if (e.target.dataset.in === 'pix-auto') { S.pixAuto = e.target.checked; irPara('assinatura'); return; }
   const form = e.target.closest('form[data-f="agenda"], form[data-f="aportes"], form[data-f="avisos"]');
   if (form) return FORMS[form.dataset.f](new FormData(form), form);
   if (e.target.closest('#f-aporte') && !e.target.dataset.in) campoAporteMudou(e.target);

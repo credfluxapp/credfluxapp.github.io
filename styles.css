@@ -606,6 +606,14 @@ button.item-pr:hover .item-tit, button.item:hover .item-tit { text-decoration: u
 .valor-pix { margin: var(--sp-4) 0; font-size: 30px; font-weight: 700; letter-spacing: -.5px; text-align: center; }
 .qr { width: 220px; max-width: 70vw; margin: 0 auto var(--sp-16); padding: var(--sp-12); border: 1px solid var(--line); border-radius: var(--r-grande); background: var(--qr-bg); }
 .qr svg { display: block; width: 100%; height: auto; }
+.valor-pix small { font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+#pix-auto-op { margin: 0 0 var(--sp-12); }
+#pix-saida .qr { margin-top: var(--sp-12); }
+.pix-campos { margin-bottom: var(--sp-4); }
+.pix-ok { margin: 0 0 var(--sp-12); }
+.pix-ativo { margin: 0 0 var(--sp-12); }
+.pix-ativo p { margin: 0 0 var(--sp-6); }
+.pix-ativo .btn { margin-top: var(--sp-4); }
 
 /* Ajuda */
 .ajuda h3:first-child { margin-top: var(--sp-8); }

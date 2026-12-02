@@ -45,17 +45,22 @@ async function criarRemoto() {
   const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
   const ok = ({ data, error }) => { erro(error); return data; };
 
-  // Função "notificar" do Supabase (Edge Function), com o login de quem pede.
-  async function funcao(acao) {
-    const { data, error } = await sb.functions.invoke('notificar', { body: { acao } });
+  // Funções do Supabase (Edge Functions) "notificar" e "pix", com o login de quem pede.
+  // A mensagem de erro da própria função (campo "erro") vale mais; 404 sem ela é a função que não foi publicada.
+  const FUNCOES = { notificar: 'de notificações', pix: 'de cobrança pelo Banco Inter' };
+  async function funcao(nome, corpo) {
+    const { data, error } = await sb.functions.invoke(nome, { body: corpo });
     if (!error) return data;
     let msg = error.message || '';
     const resp = error.context;
     if (resp && typeof resp.json === 'function') {
-      if (resp.status === 404) throw new Error('A função de notificações ("notificar") ainda não foi publicada no Supabase.');
-      try { const b = await resp.json(); msg = b.erro || b.message || msg; } catch { /* resposta sem corpo */ }
+      let b = null;
+      try { b = await resp.json(); } catch { /* resposta sem corpo */ }
+      if (b?.erro) throw new Error(b.erro);
+      if (resp.status === 404) throw new Error(`A função ${FUNCOES[nome]} ("${nome}") ainda não foi publicada no Supabase.`);
+      msg = b?.message || msg;
     } else if (/Failed to send a request|Failed to fetch/i.test(msg)) {
-      throw new Error('A função de notificações ("notificar") não respondeu. Confira se ela foi publicada no Supabase.');
+      throw new Error(`A função ${FUNCOES[nome]} ("${nome}") não respondeu. Confira se ela foi publicada no Supabase.`);
     }
     return erro({ message: msg });
   }
@@ -105,13 +110,15 @@ async function criarRemoto() {
       const r = await sb.rpc('push_chave_publica');
       erro(r.error);
       if (r.data) return r.data;
-      const f = await funcao('chave');
+      const f = await funcao('notificar', { acao: 'chave' });
       if (!f?.publica) throw new Error('As notificações ainda não foram ligadas no servidor do CredFlux.');
       return f.publica;
     },
     async salvarInscricao(i) { ok(await sb.rpc('push_inscrever', { p: i })); },
     async removerInscricao(endpoint) { ok(await sb.rpc('push_cancelar', { p_endpoint: endpoint })); },
-    async testarPush() { return funcao('teste'); },
+    async testarPush() { return funcao('notificar', { acao: 'teste' }); },
+    // Pix do Banco Inter (supabase/functions/pix): criar, status, estado, cancelar_auto e, para o administrador, testar_token
+    async pix(acao, corpo = {}) { return funcao('pix', { ...corpo, acao }); },
     async sair() { await sb.auth.signOut(); },
     async configPublica() {
       const { data } = await sb.from('config').select('preco_mensal,dias_teste,contato').eq('id', 1).maybeSingle();
@@ -242,7 +249,10 @@ function criarDemo() {
   const gravar = () => localStorage.setItem(CHAVE_DEMO, JSON.stringify(db));
   gravar();
   const usuario = { email: 'voce@exemplo.com' };
-  const config = { preco_mensal: 99.9, dias_teste: 30, chave_pix: 'demonstracao@exemplo.com', nome_recebedor: 'CredFlux', cidade: 'Imperatriz', contato: '' };
+  const config = { preco_mensal: 99.9, dias_teste: 30, chave_pix: 'demonstracao@exemplo.com', nome_recebedor: 'CredFlux', cidade: 'Imperatriz', contato: '', pix_inter: true };
+  // Pix da demonstração: o código não é um Pix de verdade e o "pagamento" chega sozinho alguns segundos depois
+  let pixDemo = null;
+  const maiorData = (a, b) => (a > b ? a : b);
   return {
     modo: 'demo',
     async usuario() { return usuario; },
@@ -256,6 +266,33 @@ function criarDemo() {
     async salvarInscricao() {},
     async removerInscricao() {},
     async testarPush() { return { enviados: 0 }; },
+    async pix(acao, corpo = {}) {
+      if (acao === 'estado') return { pix_auto: true, recorrencia: db.pixAuto || null };
+      if (acao === 'cancelar_auto') { db.pixAuto = null; gravar(); return { ok: true, mantida: null }; }
+      if (acao === 'testar_token') throw new Error('Na demonstração não há acesso ao Banco Inter.');
+      if (acao === 'criar') {
+        const auto = Boolean(corpo.automatico);
+        const meses = auto ? 1 : Number(corpo.meses) || 1;
+        const txid = 'DEMO' + uid().replace(/[^A-Za-z0-9]/g, '').slice(0, 28).toUpperCase();
+        const valor = Math.round(config.preco_mensal * meses * 100) / 100;
+        const proximo = auto ? addMeses(maiorData(db.conta.assinatura_ate, hoje()), 1) : null;
+        pixDemo = { txid, meses, auto, valor, proximo, em: Date.now(), pago: false };
+        return { txid, valor, copiaECola: `DEMONSTRACAO-CREDFLUX-ESTE-CODIGO-NAO-E-UM-PIX-${txid}`, expiracao: 3600, teste: false, automatico: auto, proximo };
+      }
+      if (acao === 'status') {
+        if (!pixDemo || pixDemo.txid !== corpo.txid) throw new Error('Cobrança não encontrada.');
+        if (!pixDemo.pago && Date.now() - pixDemo.em < 6000) return { status: 'ATIVA', pago: false };
+        if (!pixDemo.pago) {
+          pixDemo.pago = true;
+          db.conta.assinatura_ate = addMeses(maiorData(db.conta.assinatura_ate, hoje()), pixDemo.meses);
+          db.pagamentos.unshift({ id: uid(), valor: pixDemo.valor, meses: pixDemo.meses, status: 'confirmado', criado_em: new Date().toISOString(), txid: pixDemo.txid, informado_por: 'Pix (Banco Inter)' });
+          if (pixDemo.auto) db.pixAuto = { valor: pixDemo.valor, proximo: db.conta.assinatura_ate, atraso: false };
+          gravar();
+        }
+        return { status: 'CONCLUIDA', pago: true };
+      }
+      throw new Error('Ação inválida.');
+    },
     async sair() { localStorage.removeItem(CHAVE_DEMO); location.href = location.pathname; },
     async configPublica() { return config; },
     async perfil() { return { email: usuario.email, membro: db.membros[0], conta: db.conta, admin: false, config }; },

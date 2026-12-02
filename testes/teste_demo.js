@@ -367,9 +367,43 @@ const verif = []; const ok = (cond, msg) => { verif.push((cond ? 'OK   ' : 'FALH
     await foto('m11b_ajuda', false);
     await clicar('#dlg [data-a="fechar"]');
     await clicar('[data-a="nav"][data-v="assinatura"]'); await espera(1500);
-    ok(await avaliar(`/^000201/.test(document.getElementById('pix-codigo').value)`), 'Código Pix gerado');
-    ok(await avaliar(`!!document.querySelector('#qr svg')`), 'QR Code desenhado');
-    await foto('m12_assinatura');
+    // Assinatura pelo Pix do Banco Inter (na demonstração é simulado: nenhum Pix é cobrado e o pagamento chega sozinho)
+    const lerDemo = expr => avaliar(`(()=>{const d=JSON.parse(localStorage.credflux_demo_v2); return ${expr}})()`);
+    const assAntes = await lerDemo('d.conta.assinatura_ate');
+    ok(await avaliar(`!!document.querySelector('[data-a="pix-gerar"]') && !document.querySelector('[data-a="ja-paguei"]') && !!document.querySelector('#pix-auto-op:not([hidden])')`),
+      'Assinatura: Gerar Pix (Banco Inter), sem o "Já paguei", com a opção do Pix Automático');
+    await clicar('[data-a="meses-pix"][data-m="3"]'); await espera(400);
+    const valor3 = (await avaliar(`document.querySelector('.valor-pix').textContent`)).replace(/\s/g, ' ');
+    ok(valor3 === 'R$ 299,70', `3 meses na tela: ${valor3}`);
+    await clicar('[data-a="pix-gerar"]'); await espera(1200);
+    ok(await avaliar(`!!document.querySelector('#pix-qr svg') && /DEMONSTRACAO/.test(document.getElementById('pix-codigo').value)`), 'Pix gerado: QR Code desenhado e o copia e cola');
+    ok(/Aguardando o pagamento de R\$\s299,70/.test(await avaliar(`document.getElementById('pix-situacao').textContent`)), 'Tela aguardando o pagamento, com o valor');
+    ok(await transborda() <= 0, 'Pix na tela do celular sem rolagem lateral');
+    await foto('m12_assinatura_pix');
+    let pagoPix = false;
+    for (let i = 0; i < 30 && !pagoPix; i++) { await espera(500); pagoPix = await avaliar(`!!document.querySelector('.pix-ok')`); }
+    const assDepois = await lerDemo('d.conta.assinatura_ate');
+    const assEsperada = await avaliar(`import('./calc.js').then(C => C.addMeses(${JSON.stringify(assAntes)} > C.hoje() ? ${JSON.stringify(assAntes)} : C.hoje(), 3))`);
+    ok(pagoPix && assDepois === assEsperada && /Pagamento de R\$\s299,70 confirmado/.test(await avaliar(`document.querySelector('.pix-ok').textContent`)),
+      `Pagamento confirmado sozinho, sem "Já paguei": assinatura de ${assAntes} para ${assDepois}`);
+    ok(/confirmado/.test(await avaliar(`document.getElementById('painel-pag').textContent`)), 'O pagamento aparece na lista, confirmado');
+    await foto('m12b_assinatura_paga');
+    await avaliar(`document.querySelector('#pix-auto-op input').click()`); await espera(500);
+    ok(await avaliar(`!!document.getElementById('pix-doc') && !document.querySelector('[data-a="meses-pix"]') && /por mês/.test(document.querySelector('.valor-pix').textContent)`),
+      'Pix Automático: pede o CPF ou CNPJ e o nome de quem paga, um mês por vez');
+    await avaliar(`document.getElementById('pix-doc').value = '111.444.777-35'`);
+    await clicar('[data-a="pix-gerar"]'); await espera(1200);
+    ok(await avaliar(`document.getElementById('pix-doc')?.value === '' && /primeiro débito automático será em/.test(document.getElementById('pix-situacao').textContent)`),
+      'O CPF sai da tela assim que o Pix é gerado; a tela diz quando será o primeiro débito');
+    await foto('m12c_pix_automatico_qr');
+    let autoAtivo = false;
+    for (let i = 0; i < 30 && !autoAtivo; i++) { await espera(500); autoAtivo = await avaliar(`/Pix Automático ativo/.test(document.getElementById('pix-auto-ativo')?.textContent || '')`); }
+    ok(autoAtivo && await avaliar(`document.getElementById('pix-auto-op').hidden && !!document.querySelector('[data-a="pix-cancelar-auto"]')`), 'Autorizado: a tela mostra o Pix Automático ativo e o botão de cancelar');
+    ok(!/11144477735|111\.444\.777-35/.test(await avaliar(`localStorage.credflux_demo_v2`)), 'O CPF não fica guardado');
+    await foto('m12d_pix_automatico_ativo');
+    await avaliar(`window.confirm = () => true`);
+    await clicar('[data-a="pix-cancelar-auto"]'); await espera(800);
+    ok(await avaliar(`!/Pix Automático ativo/.test(document.getElementById('pix-auto-ativo').textContent) && !document.getElementById('pix-auto-op').hidden`), 'Cancelar o Pix Automático pela tela');
 
     // Computador
     await tela(1280, 860, false);
@@ -523,6 +557,12 @@ const verif = []; const ok = (cond, msg) => { verif.push((cond ? 'OK   ' : 'FALH
     await clicar('[data-a="rec-lista"]'); await espera(300);
     await foto('m15_registrar_escuro', false);
     await clicar('#dlg [data-a="fechar"]');
+    await clicar('[data-a="nav"][data-v="mais"]'); await espera(300);
+    await clicar('[data-a="nav"][data-v="assinatura"]'); await espera(800);
+    await clicar('[data-a="pix-gerar"]'); await espera(1200);
+    ok(await avaliar(`!!document.querySelector('#pix-qr svg')`) && await transborda() <= 0, 'Pix no modo escuro, no celular, sem rolagem lateral');
+    await foto('m16_assinatura_pix_escuro');
+    await clicar('[data-a="nav"][data-v="inicio"]'); await espera(300);
     await esquema('light'); await espera(300);
     ok(await avaliar(`document.documentElement.dataset.tema`) === 'claro', 'Sistema de volta ao claro, tema claro');
 

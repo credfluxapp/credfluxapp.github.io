@@ -2,3 +2,10 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+# Certificados, chaves (como os do Banco Inter) e zips nunca entram aqui: o repositório é público
+*.crt
+*.key
+*.pem
+*.pfx
+*.p12
+*.zip

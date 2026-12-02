@@ -72,9 +72,35 @@ Sem SMTP próprio, o Supabase só envia e-mails para quem é da equipe do projet
 4. Cada pessoa liga em cada aparelho. A opção "Mostrar nomes e valores na notificação" vem marcada; desmarcada, a notificação diz só quantos clientes vencem (bom para quem deixa o celular à vista).
 5. Se o teste não chegar: confira em **Edge Functions › notificar › Logs** e em **Integrations › Cron** (job `credflux-notificar`).
 
+### 7. Pix do Banco Inter (assinatura com confirmação automática)
+Com isto ligado, a tela de assinatura gera o QR Code na hora, com o valor decidido no servidor (preço do painel × meses), e confirma o pagamento sozinha: os meses somam à validade sem "Já paguei" e sem conferir extrato. Opcional: **Pix Automático**, em que o mesmo QR Code paga o primeiro mês e autoriza os débitos mensais seguintes.
+É o pacote `pacote-inter-api` (PHP, tirado do Xtruct) portado para o Supabase: a função `pix` (`supabase/functions/pix`, TypeScript) faz as mesmas chamadas ao Inter, com o certificado em toda chamada, e o `supabase/atualizacao_03.sql` traz as duas tabelas do pacote, o cache do token, os registros, os pontos de ligação (que somam os meses à assinatura) e a conferência de 5 em 5 minutos.
+1. **Inter** (Internet Banking PJ › área de integrações/API): crie uma integração só para o CredFlux, com estas permissões de leitura e escrita, todas de uma vez: cobrança imediata (`cob`); para o Pix Automático, também recorrência, cobrança recorrente e location da recorrência (`rec`, `cobr`, `payloadlocationrec`). Nenhuma permissão de enviar dinheiro. Baixe o certificado (`.crt`) e a chave (`.key`) (o download da chave é único) e anote o `client_id` e o `client_secret` (aparecem uma vez só).
+2. **Supabase › Edge Functions › Secrets**: crie os segredos abaixo. O certificado, a chave e o `client_secret` valem como a senha da conta: nunca entram em arquivo, e-mail, WhatsApp, chat ou repositório.
+
+   | Segredo | Valor |
+   |---|---|
+   | `INTER_BASE` | `https://cdpj.partners.bancointer.com.br` |
+   | `INTER_CLIENT_ID` e `INTER_CLIENT_SECRET` | os dois códigos da integração |
+   | `INTER_CERTIFICADO` | o conteúdo do arquivo `.crt` (no Bloco de Notas, tudo, da linha `-----BEGIN` à `-----END`) ou esse conteúdo em Base64 |
+   | `INTER_CHAVE_PRIVADA` | o conteúdo do arquivo `.key`, do mesmo jeito |
+   | `INTER_CHAVE_PIX` | a chave Pix da conta PJ (CNPJ só com números, e-mail, celular ou chave aleatória) |
+   | `INTER_PREFIXO` (opcional) | começo do código de cada cobrança, até 8 letras e números (padrão `CREDFLUX`), para achar no extrato |
+   | `INTER_CONTA_CORRENTE` (opcional) | número da conta, se a integração enxergar mais de uma |
+   | `INTER_VALOR_TESTE` (opcional) | `0.01` no primeiro teste com dinheiro de verdade: toda cobrança sai com esse valor. Apague depois |
+   | `INTER_PIX_AUTOMATICO`, `INTER_RECEBEDOR_CONTA`, `INTER_RECEBEDOR_AGENCIA`, `INTER_RECEBEDOR_TIPO` (opcionais) | `1`, a conta, a agência (`0001`) e `CORRENTE`, para ligar o Pix Automático |
+
+   Se o campo do painel juntar as linhas do certificado, use o Base64: no PowerShell, na pasta dos arquivos, `[Convert]::ToBase64String([IO.File]::ReadAllBytes("Inter API_Certificado.crt")) | Set-Clipboard` e cole (o mesmo para a chave).
+3. **Edge Functions › Deploy a new function**: nome `pix`, com os cinco arquivos de `supabase/functions/pix` (`index.ts`, `inter.ts`, `pix.ts`, `pix-automatico.ts` e `ligacao.ts`). No editor do painel, arraste a pasta compactada em zip ou crie os cinco arquivos; pela linha de comando, `npx supabase functions deploy pix --no-verify-jwt --project-ref qkuzqtbqcqaavtolzree`. Desligue **Verify JWT**: o agendamento chama sem login (com a senha que só o banco conhece) e a função confere o login sozinha quando o pedido vem do aplicativo.
+4. **SQL Editor**: rode `supabase/atualizacao_03.sql`. Ele cria as tabelas do Pix (sem acesso pelo aplicativo), as funções que só a função `pix` usa, os pontos de ligação e agenda a conferência de 5 em 5 minutos (job `credflux-pix`), que confirma quem fechou a tela antes da confirmação e faz os débitos do Pix Automático.
+5. **Painel do administrador › Preço e Pix**: toque em **Testar acesso ao Inter**. Deve aparecer ACEITO (o teste só pede um token; não cria cobrança). Depois marque **Cobrar pelo Banco Inter** e grave. Desmarcado, volta o Pix para a chave do painel, com "Já paguei".
+6. **Primeiro pagamento de verdade**: com `INTER_VALOR_TESTE` em `0.01`, gere um Pix na tela de assinatura, pague e veja a confirmação chegar. Para o Pix Automático, faça uma autorização sua e acompanhe o primeiro débito mensal: o débito mensal, as novas tentativas e o cancelamento de débito agendado nunca foram vistos no Inter de verdade (nem pelo Xtruct). Depois apague o `INTER_VALOR_TESTE`.
+7. **Se der erro**: **Edge Functions › pix › Logs**; as tabelas `pix_registro` (as linhas de `cobrancas.csv`, `conferir-pix.log` e `eventos.log`) e `pix_cobrancas`, no Table Editor; e **Integrations › Cron** (job `credflux-pix`). O certificado do Inter vence em 1 ano: antes disso, crie outra integração e troque os quatro segredos dela.
+
 ## Como funciona a assinatura
 - Quem cria uma conta ganha os dias de teste definidos no painel.
-- Em **Configurações › Assinatura e pagamento**, o investidor escolhe 1, 3, 6 ou 12 meses, paga pelo QR Code (ou copia e cola) e toca em **Já paguei**.
+- Com a cobrança pelo Banco Inter ligada (seção 7): em **Configurações › Assinatura e pagamento**, o investidor escolhe 1, 3, 6 ou 12 meses e toca em **Gerar Pix**. Pago o QR Code (ou o copia e cola), a confirmação chega sozinha em segundos e os meses somam à validade, a partir do vencimento atual. O pagamento aparece na lista da conta e no painel do administrador, já confirmado. Com o Pix Automático, o mesmo QR Code paga o mês e autoriza os débitos seguintes; o CPF ou CNPJ de quem paga vai para o Inter e não fica guardado.
+- Sem ela: o investidor paga pelo QR Code (ou copia e cola) da chave do painel e toca em **Já paguei**.
 - No **Painel do administrador** aparece o pagamento com o valor e o código de identificação (ex.: `APT7DA679197849`), que também vai no Pix. Confira no extrato e toque em **Confirmar**: os meses somam à validade.
 - Assinatura vencida: a conta fica **só para leitura** (vê tudo, não grava), até o pagamento ser confirmado.
 - O administrador vê contas e pagamentos, nunca os clientes e aportes dos investidores.
@@ -113,6 +139,7 @@ A frequência pode ser diária, semanal, quinzenal, mensal, bimestral, trimestra
 - Interface (demonstração, celular e computador): `python -m http.server 8765` nesta pasta e, em outro terminal, `node testes/teste_demo.js <pasta_das_fotos>`. O teste também confere por dentro a planilha de backup (`testes/teste_planilha.py`, precisa do `openpyxl`).
 - Regras do banco (isolamento entre contas, convites, pagamento, modo leitura, documentos, notificações): `npm i @electric-sql/pglite` e `node testes/teste_banco.mjs supabase/schema.sql supabase/atualizacao_01.sql supabase/atualizacao_02.sql`.
 - Notificações (criptografia igual ao exemplo da RFC 8291, assinatura VAPID e textos): `node testes/teste_push.mjs`.
+- Pix do Banco Inter (125 verificações, sem falar com o Inter de verdade): suba o Banco Inter simulado do pacote `pacote-inter-api` (`node simulador/simulador-inter.js`, porta 5199) e rode `node testes/teste_pix.mjs <pasta com node_modules/@electric-sql/pglite>`. Refaz os cenários do `simulador/teste-simulador.php` do pacote (72 verificações) e confere também o cache do token, as chamadas, os corpos e os cabeçalhos, a ligação com a assinatura, a transação do pagamento, o CPF não gravado, as permissões e o certificado em toda chamada (num servidor local que exige certificado; precisa do `openssl`, que vem com o Git). `--registro` mostra o que a função escreveu no registro.
 - Cálculos (domingo, taxa fixa, multa, pagamento parcial): `node testes/teste_calc.mjs` (23 verificações).
 
 ## Custos e limites
@@ -121,5 +148,5 @@ A frequência pode ser diária, semanal, quinzenal, mensal, bimestral, trimestra
 - O e-mail de confirmação do Supabase grátis tem limite baixo por hora. Com muitas vendas, configure um SMTP próprio (Authentication › Emails › SMTP).
 
 ## Próximos passos possíveis
-- Pix com confirmação automática (Asaas, Efí ou Mercado Pago), com uma Edge Function do Supabase recebendo o aviso de pagamento e chamando a mesma liberação que o botão Confirmar.
+- Avisar a conta no celular quando o débito do Pix Automático falhar ou a autorização for cancelada (ponto de ligação `pix_lig_aviso`, no `atualizacao_03.sql`).
 - Termos de uso e política de privacidade (LGPD): o sistema guarda dados de terceiros (os clientes dos investidores).
